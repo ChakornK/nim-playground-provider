@@ -6,14 +6,14 @@ import {
   chromium,
   type Page,
 } from "playwright-core";
-import { env, USER_AGENT } from "./constants.ts";
+import { USER_AGENT } from "./constants.ts";
 import type { FetchLike } from "./route-fetch.ts";
 import { StealthProxy } from "./stealth.ts";
 
 const HCAPTCHA_API_FALLBACK =
   "https://js.hcaptcha.com/1/api.js?render=explicit&onload=__hcLoad";
 // hCaptcha tokens are domain-bound to the sitekey origin
-const blankOrigin = () => `https://build.nvidia.com/${env.model}`;
+const blankOrigin = () => "https://build.nvidia.com/";
 const HCAPTCHA_SITEKEY_FALLBACK = "0c6a1e45-75d7-43cc-b836-a0c9d886b8ee";
 
 const debugCaptcha = (...args: unknown[]) => {

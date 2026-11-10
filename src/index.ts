@@ -1,15 +1,6 @@
 import { BrowserSession } from "./browser.ts";
-import {
-  buildCatalog,
-  type CatalogEvent,
-  resolveModelRoute,
-} from "./catalog.ts";
-import {
-  detectLightpanda,
-  env,
-  NAMESPACE,
-  SERVER_VERSION,
-} from "./constants.ts";
+import { buildCatalog, type CatalogEvent } from "./catalog.ts";
+import { detectLightpanda, env, SERVER_VERSION } from "./constants.ts";
 import {
   createDirectEgressCoordinator,
   createRuntimeEpochFactory,
@@ -19,7 +10,7 @@ import {
 import { assertProxyModeConcurrency, loadProxyFile } from "./proxy-list.ts";
 import { createServer } from "./server.ts";
 import { TokenPool } from "./token-pool.ts";
-import type { CatalogEntry, ModelRoute } from "./types.ts";
+import type { CatalogEntry } from "./types.ts";
 import { Upstream } from "./upstream.ts";
 
 const TAG = "nim-playground-provider:";
@@ -110,19 +101,6 @@ let catalogState: "idle" | "fetching" | "ready" = "idle";
 let lastCatalogAttempt = 0;
 const CATALOG_RETRY_MS = 60_000;
 
-let defaultRoute: ModelRoute | undefined;
-const deriveDefaultRoute = (): ModelRoute | undefined => {
-  const entry = catalog.find((item) => item.id === env.model);
-  return entry
-    ? {
-        modelId: `${entry.namespace ?? NAMESPACE}/${entry.slug}`,
-        functionId: entry.functionId,
-        params: entry.params,
-        reasoningEfforts: entry.reasoningEfforts,
-      }
-    : undefined;
-};
-
 const logCatalogEvent = (event: CatalogEvent) => {
   switch (event.type) {
     case "list-done":
@@ -165,7 +143,6 @@ const refreshCatalog = async () => {
     });
     catalog = result.entries;
     catalogState = "ready";
-    defaultRoute = deriveDefaultRoute() ?? defaultRoute;
     console.log(`${TAG} catalog ready (${catalog.length} text-capable models)`);
   } catch (error) {
     catalogState = "idle";
@@ -185,17 +162,6 @@ const getCatalog = () => {
 await refreshCatalog();
 setInterval(refreshCatalog, CATALOG_REFRESH_MS).unref();
 
-defaultRoute ??= (await resolveModelRoute(env.model)) ?? undefined;
-if (defaultRoute) {
-  console.log(
-    `${TAG} resolved default route for ${env.model} (${defaultRoute.modelId})`,
-  );
-} else {
-  console.warn(
-    `${TAG} could not resolve a route for ${env.model}; chat requests will fail`,
-  );
-}
-
 if (directPool) {
   console.log(`${TAG} warming token pool (size=${env.poolSize})`);
   directPool.prewarm();
@@ -205,13 +171,11 @@ if (directPool) {
 
 const server = await createServer({
   egress,
-  model: env.model,
   getCatalog,
-  getDefaultRoute: () => defaultRoute,
 });
 
 console.log(
-  `${TAG} listening on ${server.url} (pool=${env.poolSize}, upstream-concurrency=${env.upstreamConcurrency}, min-interval=${env.upstreamMinIntervalMs}ms, egress=${egress.proxyMode ? "rotating" : "direct"}, default=${env.model})`,
+  `${TAG} listening on ${server.url} (pool=${env.poolSize}, upstream-concurrency=${env.upstreamConcurrency}, min-interval=${env.upstreamMinIntervalMs}ms, egress=${egress.proxyMode ? "rotating" : "direct"})`,
 );
 
 let stopPromise: Promise<void> | null = null;

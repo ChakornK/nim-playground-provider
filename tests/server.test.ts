@@ -16,7 +16,7 @@ import {
 } from "../src/server.ts";
 import type { TokenPool } from "../src/token-pool.ts";
 import type { CatalogEntry, UpstreamChatParams } from "../src/types.ts";
-import { Upstream, UpstreamHeadersTimeoutError } from "../src/upstream.ts";
+import { type Upstream, UpstreamHeadersTimeoutError } from "../src/upstream.ts";
 
 const fixture = () =>
   readFileSync(join(import.meta.dir, "fixtures", "upstream.sse"), "utf8");
@@ -36,7 +36,6 @@ const upstreamMock = () =>
             id: "chatcmpl-upstream-fake",
             object: "chat.completion",
             created: 1754200000,
-            model: "publisher1/model1",
             choices: [
               {
                 index: 0,
@@ -68,12 +67,17 @@ const deps: ServerDeps = {
     },
   } as unknown as TokenPool,
   upstream: upstreamMock(),
-  model: "publisher1/model1",
+  catalog: [
+    {
+      id: "publisher1/model1",
+      slug: "model1",
+      namespace: "test-namespace",
+      functionId: "default-fid",
+      created: 0,
+      ownedBy: "publisher1",
+    },
+  ],
   port: 0,
-  defaultRoute: {
-    modelId: "test-namespace/default-model",
-    functionId: "default-fid",
-  },
   upstreamConcurrency: 1,
   upstreamMinIntervalMs: 0,
   upstreamBackoffMs: 0,
@@ -120,6 +124,7 @@ test("oversized request body returns 413", async () => {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
+      model: "publisher1/model1",
       messages: [{ role: "user", content: "x".repeat(4 * 1024 * 1024 + 1) }],
     }),
   });
@@ -151,8 +156,9 @@ test("unknown route returns 404 OpenAI error", async () => {
   expect(body.error.type).toBe("not_found");
 });
 
-test("no route available returns 503 without consuming a token", async () => {
+test("an unknown model returns 404 without consuming a token", async () => {
   let acquired = 0;
+  let dispatched = 0;
   const noRoute = await createServer({
     pool: {
       async acquire() {
@@ -160,8 +166,13 @@ test("no route available returns 503 without consuming a token", async () => {
         return "P1_unused";
       },
     } as unknown as TokenPool,
-    upstream: upstreamMock(),
-    model: "publisher1/model1",
+    upstream: {
+      async chat() {
+        dispatched++;
+        return new Response("unexpected", { status: 500 });
+      },
+    } as unknown as Upstream,
+    catalog: [],
     port: 0,
   });
   try {
@@ -170,61 +181,34 @@ test("no route available returns 503 without consuming a token", async () => {
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+        body: JSON.stringify({
+          model: "publisher1/model1",
+          messages: [{ role: "user", content: "hi" }],
+        }),
       },
     );
-    expect(r.status).toBe(503);
+    expect(r.status).toBe(404);
     const body = await r.json();
-    expect(body.error.type).toBe("server_error");
+    expect(body.error.code).toBe("model_not_found");
     expect(acquired).toBe(0);
+    expect(dispatched).toBe(0);
   } finally {
     await noRoute.stop(true);
   }
 });
 
-test("fallback route applies current Kimi request capabilities", async () => {
-  let upstreamBody: Record<string, unknown> | undefined;
-  const upstream = new Upstream({
-    fetchImpl: (async (_url, init) => {
-      upstreamBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      return upstreamMock().chat({
-        token: "P1_unused",
-        messages: [],
-        model: "moonshotai/kimi-k3",
-        route: { modelId: "namespace/kimi-k3", functionId: "function-id" },
-        enableThinking: false,
-        stream: false,
-      });
-    }) as typeof fetch,
-  });
-  const s = await createServer({
-    ...deps,
-    catalog: [],
-    model: "moonshotai/kimi-k3",
-    defaultRoute: {
-      modelId: "namespace/kimi-k3",
-      functionId: "function-id",
-      params: ["messages", "model", "stream", "max_tokens", "reasoning_effort"],
-      reasoningEfforts: ["low", "high", "max"],
-    },
-    upstream,
-  });
-  try {
-    const r = await fetch(`http://localhost:${s.port}/v1/chat/completions`, {
+test("chat completion requires an explicit model", async () => {
+  for (const model of [undefined, "", "  "]) {
+    const r = await fetch(`${base}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
+        ...(model === undefined ? {} : { model }),
         messages: [{ role: "user", content: "hi" }],
-        top_p: 1,
-        enable_thinking: false,
       }),
     });
-    expect(r.status).toBe(200);
-    expect(upstreamBody).not.toHaveProperty("top_p");
-    expect(upstreamBody).not.toHaveProperty("chat_template_kwargs");
-    expect(upstreamBody).toHaveProperty("reasoning_effort", "low");
-  } finally {
-    await s.stop(true);
+    expect(r.status).toBe(400);
+    expect((await r.json()).error.message).toBe("model is required");
   }
 });
 
@@ -242,7 +226,10 @@ test("upstream throw maps to 502 upstream_error", async () => {
     const r = await fetch(`${base2}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
     expect(r.status).toBe(502);
     const body = await r.json();
@@ -269,7 +256,10 @@ test("upstream headers timeout returns 504 without retry amplification", async (
     const r = await fetch(`${base2}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
     expect(r.status).toBe(504);
     expect(r.headers.get("retry-after")).toBe("2");
@@ -279,7 +269,10 @@ test("upstream headers timeout returns 504 without retry amplification", async (
     const cooldown = await fetch(`${base2}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
     expect(cooldown.status).toBe(429);
     expect((await cooldown.json()).error.code).toBe("upstream_cooldown");
@@ -316,7 +309,10 @@ test("stalled non-stream body times out, cancels, and releases its lease", async
     fetch(`http://localhost:${s.port}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
   try {
     const stalled = await post();
@@ -358,7 +354,10 @@ test("stalled upstream error body cannot pin the scheduler lease", async () => {
     fetch(`http://localhost:${s.port}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
   try {
     const stalled = await post();
@@ -392,7 +391,10 @@ test("scheduler holds a second request until the first completion ends", async (
     fetch(`http://localhost:${s.port}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
   try {
     const first = post();
@@ -435,7 +437,10 @@ test("pacing is measured at actual upstream starts after token minting", async (
     fetch(`http://localhost:${s.port}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
   try {
     const responses = await Promise.all([post(), post()]);
@@ -463,7 +468,10 @@ test("upstream 429 passes through with its status", async () => {
     const r = await fetch(`${base2}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
     expect(r.status).toBe(429);
     const body = await r.json();
@@ -487,7 +495,10 @@ test("mint failure maps to 503 server_error", async () => {
     const r = await fetch(`${base2}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
     expect(r.status).toBe(503);
     const body = await r.json();
@@ -504,7 +515,6 @@ test("Kimi token rejection resets the captcha session before retrying", async ()
   let invalidations = 0;
   const s = await createServer({
     ...deps,
-    model: "moonshotai/kimi-k3",
     upstream: {
       async chat(params: UpstreamChatParams) {
         calls++;
@@ -520,7 +530,6 @@ test("Kimi token rejection resets the captcha session before retrying", async ()
             id: "chatcmpl-retry",
             object: "chat.completion",
             created: 1,
-            model: "moonshotai/kimi-k3",
             choices: [
               {
                 index: 0,
@@ -550,6 +559,7 @@ test("Kimi token rejection resets the captcha session before retrying", async ()
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
+        model: "publisher1/model1",
         stream: false,
         messages: [{ role: "user", content: "hi" }],
       }),
@@ -590,7 +600,10 @@ test("invalid token count is a client error, not a captcha rejection", async () 
     const r = await fetch(`http://localhost:${s.port}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
     expect(r.status).toBe(400);
     expect(calls).toBe(1);
@@ -618,7 +631,10 @@ test("400 mentioning tokens but not captcha is not retried", async () => {
     const r = await fetch(`${base2}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
     expect(r.status).toBe(400);
     expect((await r.json()).error.type).toBe("invalid_request_error");
@@ -644,7 +660,10 @@ test("non-captcha upstream errors are not retried", async () => {
     const r = await fetch(`${base2}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
     expect(r.status).toBe(429);
     expect(calls).toBe(1);
@@ -674,7 +693,10 @@ test("400 capacity validation does not globally back off requests", async () => 
     fetch(`http://localhost:${s.port}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "publisher1/model1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
   try {
     expect((await post()).status).toBe(400);
@@ -691,7 +713,7 @@ test("POST /v1/chat/completions with empty messages returns 400", async () => {
   const r = await fetch(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ messages: [] }),
+    body: JSON.stringify({ model: "publisher1/model1", messages: [] }),
   });
   expect(r.status).toBe(400);
   const body = await r.json();
@@ -703,6 +725,7 @@ test("POST /v1/chat/completions normalizes null content to empty string", async 
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
+      model: "publisher1/model1",
       stream: false,
       messages: [{ role: "user", content: null }],
     }),
@@ -715,7 +738,10 @@ test("stream omitted defaults to a non-streaming JSON completion", async () => {
   const r = await fetch(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+    body: JSON.stringify({
+      model: "publisher1/model1",
+      messages: [{ role: "user", content: "hi" }],
+    }),
   });
   expect(r.status).toBe(200);
   expect(r.headers.get("content-type")).toBe("application/json");
@@ -789,6 +815,7 @@ test("enable_thinking=false is forwarded to upstream params", async () => {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
+      model: "publisher1/model1",
       messages: [{ role: "user", content: "x" }],
       enable_thinking: false,
       stream: false,
@@ -805,6 +832,7 @@ test("tools are forwarded to upstream", async () => {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
+      model: "publisher1/model1",
       messages: [{ role: "user", content: "list files" }],
       tools,
       stream: true,
@@ -819,6 +847,7 @@ test("tool result messages (null content, tool_call_id) are accepted", async () 
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
+      model: "publisher1/model1",
       messages: [
         {
           role: "assistant",
@@ -935,6 +964,19 @@ describe("with a catalog", () => {
   });
 });
 
+test("GET /v1/models returns an empty catalog without a default model", async () => {
+  const emptyCatalog = await createServer({ ...deps, catalog: [] });
+  try {
+    const response = await fetch(
+      `http://localhost:${emptyCatalog.port}/v1/models`,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ object: "list", data: [] });
+  } finally {
+    await emptyCatalog.stop(true);
+  }
+});
+
 test("server reads the catalog from a mutable provider", async () => {
   let current: CatalogEntry[] = [];
   const catServer = await createServer({
@@ -948,7 +990,6 @@ test("server reads the catalog from a mutable provider", async () => {
             id: "chatcmpl-x",
             object: "chat.completion",
             created: 1,
-            model: "publisher1/model1",
             choices: [
               {
                 index: 0,
@@ -966,12 +1007,11 @@ test("server reads the catalog from a mutable provider", async () => {
         );
       },
     } as unknown as Upstream,
-    model: "publisher1/model1",
     port: 0,
   });
   const catBase = `http://localhost:${catServer.port}`;
   try {
-    // empty catalog: the default model uses the default route
+    // An empty catalog cannot route even an explicit model.
     const r1 = await fetch(`${catBase}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -981,13 +1021,9 @@ test("server reads the catalog from a mutable provider", async () => {
         stream: false,
       }),
     });
-    expect(r1.status).toBe(200);
-    expect(lastParams?.route).toEqual({
-      modelId: "test-namespace/default-model",
-      functionId: "default-fid",
-    });
+    expect(r1.status).toBe(404);
 
-    // empty catalog: unknown models are rejected, not silently rerouted
+    // An empty catalog rejects every model instead of using a fallback route.
     const r1b = await fetch(`${catBase}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1183,6 +1219,7 @@ describe("bearer key auth", () => {
           authorization: "Bearer k",
         },
         body: JSON.stringify({
+          model: "publisher1/model1",
           messages: [{ role: "user", content: "hi" }],
           stream: false,
         }),
@@ -1226,7 +1263,10 @@ describe("bearer key auth", () => {
           "content-type": "application/json",
           authorization: "Bearer wrong",
         },
-        body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+        body: JSON.stringify({
+          model: "publisher1/model1",
+          messages: [{ role: "user", content: "hi" }],
+        }),
       });
       expect(r.status).toBe(401);
       expect(acquired).toBe(0);

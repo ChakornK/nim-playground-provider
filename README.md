@@ -47,7 +47,7 @@ Add a key with `API_KEY=secret1 bun start` or by creating a `.env` file.
 
 ## Configuration
 
-All settings use environment variables. None are required.
+All settings use environment variables. None are required. Every chat completion request must include a model from `GET /v1/models`.
 
 | Variable                      | Default              | Purpose                                                            |
 | ----------------------------- | -------------------- | ------------------------------------------------------------------ |
@@ -55,7 +55,6 @@ All settings use environment variables. None are required.
 | `HOST`                        | `127.0.0.1`          | Bind address (localhost by default)                                |
 | `POOL_SIZE`                   | `1`                  | Pre-minted hCaptcha tokens to keep warm                            |
 | `LIGHTPANDA_PATH`             | (auto-detected)      | Path to the Lightpanda binary, overrides PATH detection            |
-| `MODEL`                       | `moonshotai/kimi-k3` | Fallback model name                                                |
 | `API_KEY`                     | (unset)              | Comma-separated bearer keys; empty or unset disables auth          |
 | `PROXY_FILE`                  | `PROXIES.txt`        | Optional startup-loaded HTTP/SOCKS proxy list                      |
 | `UPSTREAM_CONCURRENCY`        | `1`                  | Maximum simultaneous NVIDIA generations                           |
@@ -104,18 +103,18 @@ By default the proxy requires no key. Set `API_KEY` to one or more comma-separat
 API_KEY=secret1,secret2 bun start
 curl -H "Authorization: Bearer secret1" http://localhost:8787/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"Hello"}],"stream":true}'
+  -d '{"model":"publisher/model-name","messages":[{"role":"user","content":"Hello"}],"stream":true}'
 ```
 
 ## API
 
 ### `POST /v1/chat/completions`
 
-Accepts standard OpenAI chat fields: `model`, `messages`, `stream`, `temperature`, `top_p`, `max_tokens`, `tools`. `enable_thinking` (default `true`) selects the strongest reasoning effort advertised by the model; `false` selects `none` when available, otherwise the lowest advertised effort. Kimi K3 advertises `low`, `high`, and `max`, so it cannot disable reasoning completely. Legacy models with a native thinking toggle still receive that boolean. The proxy doesn't support `reasoning.effort`.
+Accepts standard OpenAI chat fields: `model` (required), `messages`, `stream`, `temperature`, `top_p`, `max_tokens`, `tools`. `enable_thinking` (default `true`) selects the strongest reasoning effort advertised by the model; `false` selects `none` when available, otherwise the lowest advertised effort. Legacy models with a native thinking toggle still receive that boolean. The proxy doesn't support `reasoning.effort`.
 
-Request a model outside the `GET /v1/models` list and you get a 404. The default model (the `MODEL` variable) keeps working even when the model list fails to load.
+Request a model outside the `GET /v1/models` list and you get a 404. If the model list fails to load, chat requests return a 404 until the catalog is available again.
 
-Each model accepts a different subset of sampling params, read from its published spec. If you send a param the model rejects (e.g. `top_p` to Kimi K3), the proxy drops it and logs a warning once per model instead of failing the request.
+Each model accepts a different subset of sampling params, read from its published spec. If you send a param the model rejects, the proxy drops it and logs a warning once per model instead of failing the request.
 
 ### `GET /v1/models`
 

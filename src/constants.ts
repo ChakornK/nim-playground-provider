@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 export const SERVER_VERSION = "1.6.0";
-export const DEFAULT_MODEL = "moonshotai/kimi-k3";
 export const UPSTREAM_BASE = "https://buildapi.ngc.nvidia.com/v2/predict";
 export const NAMESPACE = "qc69jvmznzxy"; // predict/queue deployment namespace
 export const ORIGIN = "https://build.nvidia.com";
@@ -47,7 +46,6 @@ export function parseKeys(rawValue: string): string[] {
 export const env = {
   port: num(process.env.PORT, 8787),
   poolSize: Math.max(1, Math.trunc(num(process.env.POOL_SIZE, 1))),
-  model: process.env.MODEL ?? DEFAULT_MODEL,
   host: process.env.HOST ?? "127.0.0.1",
   apiKeys: parseKeys(process.env.API_KEY ?? ""),
   proxyFile: process.env.PROXY_FILE ?? "PROXIES.txt",

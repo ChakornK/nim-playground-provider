@@ -25,8 +25,6 @@ ENV PORT=8787
 ENV HOST=0.0.0.0
 ENV POOL_SIZE=1
 ENV LIGHTPANDA_PATH=/usr/bin/lightpanda
-ENV MODEL=moonshotai/kimi-k3
-
 EXPOSE 8787
 
 USER bun

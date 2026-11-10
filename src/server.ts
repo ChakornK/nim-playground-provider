@@ -24,7 +24,7 @@ import {
   type StreamMeta,
   transformStream,
 } from "./translate.ts";
-import type { CatalogEntry, ChatRequest, ModelRoute } from "./types.ts";
+import type { CatalogEntry, ChatRequest } from "./types.ts";
 import {
   readJsonBody,
   readTextBody,
@@ -37,19 +37,14 @@ export interface ServerDeps {
   pool?: TokenPool;
   upstream?: Upstream;
   egress?: EgressCoordinator;
-  model?: string;
   /** Allowed bearer keys, falls back to env.apiKeys if omitted. Empty array disables auth. */
   apiKeys?: string[];
   port?: number;
   host?: string;
-  /** Built at startup by buildCatalog(), falls back to default route when absent. */
+  /** Built at startup by buildCatalog(). */
   catalog?: CatalogEntry[];
   /** Mutable catalog source, read per request instead of the static catalog when set. */
   getCatalog?: () => CatalogEntry[];
-  /** Fallback deploy route for the default model, used when the catalog is empty. */
-  defaultRoute?: ModelRoute;
-  /** Read per request when set, so a route resolved after startup takes effect. */
-  getDefaultRoute?: () => ModelRoute | undefined;
   /** Maximum generations allowed to occupy NVIDIA concurrently. */
   upstreamConcurrency?: number;
   /** Minimum delay between request starts sent to NVIDIA. */
@@ -180,7 +175,6 @@ const oversized = () =>
   );
 
 export async function createServer(deps: ServerDeps): Promise<ServerInstance> {
-  const model = deps.model ?? env.model;
   const apiKeys = deps.apiKeys ?? env.apiKeys;
   const staticCatalog = deps.catalog ?? [];
   const getCatalog = deps.getCatalog ?? (() => staticCatalog);
@@ -248,22 +242,12 @@ export async function createServer(deps: ServerDeps): Promise<ServerInstance> {
 
     if (req.method === "GET" && url.pathname === "/v1/models") {
       const catalog = getCatalog();
-      const data =
-        catalog.length > 0
-          ? catalog.map((m) => ({
-              id: m.id,
-              object: "model",
-              created: m.created,
-              owned_by: m.ownedBy,
-            }))
-          : [
-              {
-                id: model,
-                object: "model",
-                created: 0,
-                owned_by: model.split("/")[0],
-              },
-            ];
+      const data = catalog.map((m) => ({
+        id: m.id,
+        object: "model",
+        created: m.created,
+        owned_by: m.ownedBy,
+      }));
       return json({ object: "list", data }, 200);
     }
 
@@ -301,13 +285,14 @@ export async function createServer(deps: ServerDeps): Promise<ServerInstance> {
     }
 
     const stream = body.stream === true;
-    const reqModel = body.model ?? model;
+    const reqModel = body.model;
+    if (typeof reqModel !== "string" || reqModel.trim().length === 0) {
+      return errorJson("model is required", 400);
+    }
     const catalog = getCatalog();
     const entry =
       catalog.length > 0 ? catalog.find((m) => m.id === reqModel) : undefined;
-    // The default model stays routable via its fallback route; other unknown
-    // models are rejected.
-    if (!entry && reqModel !== model) {
+    if (!entry) {
       return errorJson(
         `model '${reqModel}' not found`,
         404,
@@ -315,22 +300,12 @@ export async function createServer(deps: ServerDeps): Promise<ServerInstance> {
         "model_not_found",
       );
     }
-    const fallbackRoute = deps.getDefaultRoute?.() ?? deps.defaultRoute;
-    const route = entry
-      ? {
-          modelId: `${entry.namespace ?? NAMESPACE}/${entry.slug}`,
-          functionId: entry.functionId,
-          params: entry.params,
-          reasoningEfforts: entry.reasoningEfforts,
-        }
-      : fallbackRoute;
-    if (!route) {
-      return errorJson(
-        `no route available for model '${reqModel}'`,
-        503,
-        "server_error",
-      );
-    }
+    const route = {
+      modelId: `${entry.namespace ?? NAMESPACE}/${entry.slug}`,
+      functionId: entry.functionId,
+      params: entry.params,
+      reasoningEfforts: entry.reasoningEfforts,
+    };
 
     let lease: RequestLease;
     try {

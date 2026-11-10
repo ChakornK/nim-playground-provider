@@ -14,8 +14,22 @@ import { Upstream } from "../src/upstream.ts";
 const LIVE = !!process.env.NVIDIA_LIVE;
 const PROXY_LIVE = LIVE && !!process.env.NVIDIA_PROXY_LIVE;
 
-/** Real deploy route for the default model, resolved against the queue endpoint. */
-const route = () => resolveModelRoute(env.model);
+const model = "moonshotai/kimi-k3";
+const route = async () => {
+  const resolved = await resolveModelRoute(model);
+  if (!resolved) throw new Error(`could not resolve route for ${model}`);
+  const [namespace, slug] = resolved.modelId.split("/");
+  return {
+    id: model,
+    slug: slug ?? model,
+    namespace,
+    functionId: resolved.functionId,
+    params: resolved.params,
+    reasoningEfforts: resolved.reasoningEfforts,
+    created: 0,
+    ownedBy: model.split("/")[0] ?? "",
+  };
+};
 
 test.skipIf(!LIVE)(
   "live: streaming completion shows reasoning then content and terminates with [DONE]",
@@ -26,8 +40,7 @@ test.skipIf(!LIVE)(
     const server = await createServer({
       pool,
       upstream,
-      model: env.model,
-      defaultRoute: (await route()) ?? undefined,
+      catalog: [await route()],
       port: 0,
     });
     const base = `http://localhost:${server.port}`;
@@ -36,6 +49,7 @@ test.skipIf(!LIVE)(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          model,
           messages: [{ role: "user", content: "say hello in 3 words" }],
           stream: true,
         }),
@@ -64,8 +78,7 @@ test.skipIf(!LIVE)(
     const server = await createServer({
       pool,
       upstream,
-      model: env.model,
-      defaultRoute: (await route()) ?? undefined,
+      catalog: [await route()],
       port: 0,
     });
     const base = `http://localhost:${server.port}`;
@@ -74,6 +87,7 @@ test.skipIf(!LIVE)(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          model,
           messages: [
             {
               role: "user",
@@ -124,8 +138,7 @@ test.skipIf(!LIVE)(
     const server = await createServer({
       pool,
       upstream,
-      model: env.model,
-      defaultRoute: (await route()) ?? undefined,
+      catalog: [await route()],
       port: 0,
     });
     const base = `http://localhost:${server.port}`;
@@ -134,6 +147,7 @@ test.skipIf(!LIVE)(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          model,
           messages: [{ role: "user", content: "say hello in 3 words" }],
           stream: false,
         }),
@@ -172,8 +186,7 @@ test.skipIf(!PROXY_LIVE)(
     });
     const server = await createServer({
       egress,
-      model: env.model,
-      defaultRoute: (await route()) ?? undefined,
+      catalog: [await route()],
       upstreamMinIntervalMs: 0,
       port: 0,
     });
@@ -182,6 +195,7 @@ test.skipIf(!PROXY_LIVE)(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          model,
           messages: [{ role: "user", content: "reply exactly: OK" }],
           stream: false,
           enable_thinking: false,
@@ -228,8 +242,7 @@ test.skipIf(!LIVE)(
     const server = await createServer({
       pool,
       upstream: new Upstream(),
-      model: env.model,
-      defaultRoute: (await route()) ?? undefined,
+      catalog: [await route()],
       upstreamMinIntervalMs: 0,
       port: 0,
     });
@@ -238,6 +251,7 @@ test.skipIf(!LIVE)(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          model,
           messages: [{ role: "user", content: "reply exactly: OK" }],
           stream: false,
           enable_thinking: false,

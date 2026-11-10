@@ -7,7 +7,7 @@ export interface OpenAIMessage {
 }
 
 export interface CatalogEntry {
-  /** OpenAI-compatible model, the body model, e.g. moonshotai/kimi-k3. */
+  /** OpenAI-compatible model requested in the chat body. */
   id: string;
   /** Predict path segment, e.g. minimax-m3 or llama-3_1-8b-instruct. */
   slug: string;
@@ -33,7 +33,7 @@ export interface ModelRoute {
 }
 
 export interface ChatRequest {
-  model?: string;
+  model: string;
   messages: OpenAIMessage[];
   stream?: boolean;
   temperature?: number;
